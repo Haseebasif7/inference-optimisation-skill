@@ -1,0 +1,21 @@
+{
+  "_note": "Looped MoE that fits only with a higher wired limit. Apple M4 (8-core GPU), 16 GB, MacBook Air, fanless. Hardware MEASURED with hwmeasure.py (MLX 0.32.4): bandwidth 99.3 GB/s, matmul 2.72 TFLOPS bf16. Model: Inkling 2 Mini (26B total, 128 experts, top-8, 24 blocks; blocks 6-17 run 3 times, so 48 layer passes per token), GSQ-RCO IQ3_S GGUF, 11.43 GB file. Bytes per token are pass-weighted from gguf_sizes.py (which reads <arch>.loop.start/end/count): 3.006 GB read per token in total; the dense/expert split below is scaled to that total. Input embedding (0.93 GB BF16) is a lookup, not read per token. 40 of 48 passes use 1024-token sliding-window attention, so KV is about 32 KiB per token. Measured on this machine: llama.cpp master 7.3-8.5 tok/s, g13 v0.3.6 24.0-27.8 tok/s.",
+  "bandwidth_gbs": 99.3,
+  "peak_tflops": 2.72,
+  "mfu": 0.5,
+  "dense_gb": 1.398,
+  "experts_gb": 20.644,
+  "top_k": 8,
+  "n_experts": 128,
+  "lm_head_gb": 0.318,
+  "embed_gb": 0.926,
+  "file_gb": 11.425,
+  "weights_gb": 10.5,
+  "active_params_b": 5.5,
+  "kv_bytes_per_token": 32768,
+  "contexts": [8192, 32768, 49152],
+  "concurrency": [1],
+  "gpu_budget_gb": 12.0,
+  "ram_gb": 17.18,
+  "runtime_gb": 1.0
+}

@@ -1,0 +1,21 @@
+{
+  "_comment": "oMLX (MLX engine) with its paged SSD prefix cache, so warm_ttft_s shows the cache. Flags checked against `omlx serve --help` of oMLX 0.8.0rc1 (2026-11). `omlx serve` is the foreground server (`omlx start` is the managed background one: do not use it here). The served model id is the name of the model's subdirectory inside --model-dir. --no-hf-cache stops it from also listing the Hugging Face cache.",
+  "_sizing": "From `macprobe.py inventory`: the MLX weights folder plus KV must fit gpu_budget_mb (check with ceiling.py). --paged-ssd-cache-max-size must leave free disk above bench.py's floor (max(5, RAM) GiB, see the bench.py docstring): e.g. at most a quarter of ssd_free_gb. --memory-guard is oMLX's own guard; leave its default unless it interferes and say so in the ledger.",
+  "name": "omlx-ctl-a",
+  "base_url": "http://127.0.0.1:8091",
+  "model": "MODEL_SUBDIR_NAME",
+  "launch": ["omlx", "serve", "--model-dir", "/path/to/models",
+             "--paged-ssd-cache-dir", "/path/to/omlx-ssd-cache", "--paged-ssd-cache-max-size", "20GB",
+             "--no-hf-cache", "--headless", "--host", "127.0.0.1", "--port", "8091"],
+  "health_timeout_s": 900,
+  "context": 32768,
+  "concurrency": 1,
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+  "thinking": false,
+  "require_ac": true,
+  "allow_low_power": false,
+  "model_file": "/path/to/models/MODEL_SUBDIR_NAME",
+  "engine_build": ["omlx", "--version"]
+}

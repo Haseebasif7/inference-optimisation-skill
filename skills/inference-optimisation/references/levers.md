@@ -1,87 +1,164 @@
-# Levers, by area, with measured evidence
+# Levers on Apple Silicon, by regime, with evidence
 
-Each lever is tagged:
+This is prior art: what has been tried and measured, and what failed and why. It is not the list of what
+you may do. Generate your own hypotheses from the time split first (`discovery.md`), then read this to drop
+ideas already rejected for a reason that still holds and to borrow ones that worked. A lever missing here
+is not a lever that doesn't exist.
 
-- **[G]**: general.
-- **[S: stack]**: seen on one stack; check whether it applies to yours.
+Pick levers by regime, not by model of Mac (see `ceilings.md`):
 
-The numbers come from real hill-climbs (see the README's results). Use them as priors, not promises.
+- **Fit:** does the model fit in the GPU budget, fit only with a higher wired limit, or need SSD streaming?
+- **Balance:** is the chip bandwidth-poor (base chips) or bandwidth-rich (Max, Ultra)?
 
-## Startup and TTFT
+Every number is tagged with its strength: `[measured, n≥6]`, `[prior, n=3]`, `[single A/B, inside noise]`, `[single A/B, n=1]` (outside noise but never repeated around a control), `[vendor claim]`, `[expected, not measured]`. Treat them as priors, not promises. Always re-measure on your machine with control, candidate, control.
 
-- **[G] Persist every JIT, compile and autotune cache across restarts:** the SYCL/NEO/Triton/Inductor caches, the DeepGEMM cache and `~/.cache`.
-  - Arc B390 / SGLang: 113 s → 43 s.
-  - 4× RTX PRO 6000 / vLLM: about 22 min → 7 min on later starts.
-- **[S: vLLM] mmap weight loading ran at about 60 MB/s on some filesystems:** 26 min for 27 GB. `--safetensors-load-strategy eager` brought it down to seconds.
-- **[G] Use one compile worker** (`TORCHINDUCTOR_COMPILE_THREADS=1`) on memory-tight machines. Compile workers held about 6 GiB of transient memory.
-- **[G] TTFT for short prompts is mostly scheduling and one forward pass.** Look at tokenizer, chat-template and sampler overheads before kernels.
+Unless marked otherwise, measured numbers come from **MacBook Air M4 (base, 8-core GPU), 16 GB, fanless, macOS 26.3, Nov 2026** ("M4 Air 16 GB"). No Pro, Max or Ultra chip has been measured yet.
 
-## Decode
+Check every engine flag against `--help` before using it; engine versions are in `engines.md`.
 
-- **[G] Decode graphs (CUDA/XPU graph capture) are the first lever.**
-  - Arc Pro B70: 14.4 → 28.4 tok/s.
-  - SGLang XPU: 16 → 32 tok/s.
-  - vLLM INT4: 11 → 27 tok/s.
-- **[G] Speculative decoding, measured per step.**
-  - **Prune the draft LM head's vocabulary** to the most-used blocks. The target still verifies against the full vocabulary, so output is unchanged.
-    - B70 / vLLM: c1 37.9 → 48.2 (+27%), with 512 of 1,940 blocks (98.6% coverage).
-    - B390 / SGLang: +14%, with 256 blocks.
-  - **The best draft length depends on concurrency and context:**
-    - B70: k=4 won at c1, k=3 at c4, k=2 at c16 (+11%, because more streams fit).
-    - B390 at 128K: 1 draft ran 29.6 tok/s vs 15.5 for 3 drafts, although 3 drafts won at short context.
-    - Sweep the draft length per workload.
-  - **Some MTP heads are weak beyond depth 1.** Ornith-1.5 accepted ~14% at depth 2, so its best was one draft. Measure acceptance per depth.
-  - **On bandwidth-poor devices or hard prompts, speculation can lose:**
-    - Apple M4: 6.35 → 3.25 tok/s with 3 MTP drafts.
-    - llama.cpp MTP on hard prompts: 36.7 vs 45.4 without it.
-  - **Verify must use decode-style attention.** Sending k-query verifies to the prefill kernel made step time grow 3.5 ms per 1K tokens of context (47 → 104 ms at 16K). Running each verify row as a decode query: SGLang B70 c1 went 75.7 (vLLM) → 82.6 tok/s.
-  - **Keep sampling on the GPU.** A CPU sampler added about 3 ms per step: +10% c1 on B390 when moved to the GPU.
-- **[G] Use fewer bytes per weight when bandwidth-bound.** Pick a quant format the hardware decodes natively. On an RTX 3090, AWQ-INT4 beat FP8 because Ampere has no FP8 units.
-- **[G] Kernel thread counts and split-K tuned for one card are wrong for another.**
-  - B70: 4096 → 1024 threads took code c1 from 48.5 to 56.9.
-  - B390: 256 threads was a small win over defaults copied from a larger card.
-- **[G] Under graphs, fusing small kernels rarely helps.** Three separate fusion attempts on B390 (fused GEMV, shared-expert fusion, fold attention) were correct and gave 0% gain. The time is inside the big kernels.
-- **[G] KV cache dtype is a trade.**
-  - FP8 KV halves memory, but halved attention throughput on one flash-attention kernel (39 vs 69–74 TFLOPS). Dequantizing blocks to fp16 with an LSE merge recovered it: 128K prefill 760 → 1,059 tok/s.
-  - On a model with KV in only 16 of 64 layers, q8_0 KV went from 45.4 to 27.0 tok/s on llama.cpp.
+## Always first
 
-## Concurrency and memory
+### Engine choice
 
-- **[G] For hybrid SSM/GDN/Mamba models, state slots and page size cap concurrency, not KV tokens.**
-  - SGLang refused to schedule more than 1 request until `--max-mamba-cache-size` was raised.
-  - Keeping vLLM's exact 1,600-token block instead of rounding to 2,048 raised c16 from 10 to 14 streams, +17% aggregate.
-- **[G] Size the KV pool to N × context deliberately, and prove it with a concurrent full-length soak.** B390: 264K → 1.05M tokens (4 × 256K); the soak found 4/4 needles at a 36.8 GiB peak.
-- **[G] Enable prefix caching explicitly** and confirm `cached_tokens` > 0. Some engines disable it silently for hybrid models.
-  - 66K-token turn-2 TTFT: 36 s → 0.45 s.
-  - 32K-token turn-2 TTFT: 29 s → 0.95 s.
-- **[G] Memory outside the framework allocator causes OOMs.** Examples: a library scratchpad, a new primitive per shape, allocator fragmentation. Route scratchpads through the allocator, pad shapes to a few buckets, and use `expandable_segments:True`.
-- **[G] Leave headroom.** Over-allocating device memory on Arc livelocked the machine; keep ≥1.5 GB free. vLLM on unified memory checks `gpu_memory_utilization` against free *host* RAM.
+The biggest lever on a Mac. Do it before any flag tuning (`engines.md`).
 
-## Prefill
+- oMLX vs mlx-lm on the same Qwen3.5-9B 4-bit files: 20.41 vs 17.95 tok/s (+14%), with 2.8 GiB less peak memory `[prior, n=3]`.
+- Qwen3.6-35B-A3B: Kapitsa at 2-bit 45.7 tok/s vs Mference at 4-bit ~16 tok/s `[prior, n=3]`. Different quants, so this is an engine-plus-quant result.
+- At long context, PolyStrata finished a 64K prompt and Mference did not finish it in 200 min `[prior, n=3]`.
 
-- **[G] Chunk size trades prefill throughput against decode stalls for other users.**
-  - B70: 8,192 → 2,048 cut the worst stall from 7.1 s to 1.95 s for −4% decode; 4,096 was the compromise.
-  - B390: 1,024 → 4,096 combined with INT8 GEMMs was +50% at 32K.
-- **[G] Swap in a faster attention library before writing one.**
-  - oneDNN fused SDPA: +7–18% over FA2 at 4K–254K.
-  - A hand-written flash attention reached only 48 vs 61 TFLOPS.
-- **[G] Int8/fp8 prefill GEMMs, a labelled lossy trade.** In a Hadamard-rotated domain, per-row scales suffice. All linears ran 1.89× faster with NLL +0.17% and top-1 agreement 97.2%; decode stayed bit-exact. Prefill is often compute bound, so this pays.
-- **[G] Grouped MoE GEMMs: avoid padding cliffs and reuse decoded weights.**
-  - Intermediate block sizes for M = 17–48 rows: −5%.
-  - A 64-row M-block, which halves weight decode per row: +7% end-to-end prefill on B390, bit-exact.
-  - An NT=2 tile fix: +22% at c16 on B70.
-- **[G] Profile by stage first.** In one 32K prefill, GEMMs were 40% and already at the int8 ceiling, so further GEMM work was pointless.
+### Prefix / prompt cache for agent loops
 
-## Kernel work (after config levers plateau)
+Measure both shapes: a branch-off (same document, new question) and an appended turn (previous answer included), which is what agents send. `bench.py` reports `turn2_uncached_tokens` for the second; an engine that does not cache its own answers re-prefills them every turn.
 
-- Write a bit-exact or tight-tolerance test against the old kernel at every row count M you serve.
-  - A "−4%" kernel once produced wrong outputs that a two-path test missed.
-  - A 4-level lossless check: weights bit-identical → each layer vs fp64 → graph vs eager → model KL.
-- Read the ISA. On B70, stride-3 register regions turned into per-element moves; making them planar took the LM head from 4.05 to 1.72 ms.
-- Check memory-model fences on new GPU generations. Split-K partial stores on Xe3 needed L1-uncached stores plus a cache-clean fence. Without them, results were silently wrong at some M.
-- Measured and rejected on Intel Xe (try with care elsewhere):
-  - fused single-kernel linear (serialized tail);
-  - software pipelining or prefetch (register spills, M=16 39 → 86 ms);
-  - lookup-table codebooks (4× slower than ALU decode);
-  - LSC prefetch (noise);
-  - async scheduling (0%).
+Agents resend a growing conversation. On a Mac, where prefill is hundreds of tok/s, not thousands, a warm prefix is worth more than any decode lever for that workload.
+
+- oMLX SSD prefix cache: 8K follow-up TTFT 61.9 s cold → 2.9 s warm (21×) `[prior, n=3]`.
+- PolyStrata: 64K follow-up 1275 s cold → 19 s warm, 64,790 tokens cached, recall correct `[prior, n=3]`.
+- Measure it as `warm_ttft_s` and check `cached_tokens` > 0. Some engines disable caching silently for hybrid models.
+
+## When the model does not fit comfortably
+
+These matter most on small-memory Macs, and on any Mac running a model near its GPU budget.
+
+### Fewer bytes (quant)
+
+Decode is bandwidth-bound, so a smaller quant raises the ceiling and can change the regime from "needs streaming" to "fits". Quality is the price: check it with your gates. On the M4 Air 16 GB, a 1-bit mix of Qwen3-Coder-30B-A3B (8.0 GB) decoded at 35.07 tok/s but scored code 2/5 `[prior, n=3]`.
+
+### Wired limit (`iogpu.wired_limit_mb`)
+
+- Raising it lets bigger models stay GPU-resident. It needs sudo, is not persistent, and must be **read back** (bench config `wired_limit_mb`: set, read back, refuse on mismatch, restore at exit).
+- Leave headroom for macOS; how much depends on RAM and on what else runs.
+- Mference, Qwen3.6-35B-A3B: 15.8 tok/s at 12288 MB vs 14.79 at 0 on the M4 Air 16 GB `[single A/B, inside noise]`.
+- On llama.cpp, raising the limit did not prevent a Metal OOM for a file far larger than the budget `[prior, n=3]`.
+- Expected to matter less on large-memory Macs, where the default budget already holds the model `[expected, not measured]`.
+
+### Host prompt-cache size (llama.cpp `--cache-ram`)
+
+- The default is large (8192 MiB as of b12479). On the M4 Air 16 GB it caused swap growth and a watchdog kill during multi-request phases. Controlled pair, only this flag changed `[prior, n=3]`:
+  - default 8192: killed, swap 0.26 → 4.42 GB, peak 14.1 GB;
+  - 512: swap flat, peak 10.8 GB, quality gates unchanged.
+- Size it to the headroom left after weights and KV, not to a fixed number. On large-memory Macs a big cache may be a gain for agent loops `[expected, not measured]`.
+- Also check `-ctxcp/--ctx-checkpoints` (default 32 copies of recurrent/SWA state on hybrid models). A handful is usually enough; measure memory before and after.
+
+### Context size
+
+Ask for the context you need, not the maximum. KV and state buffers are allocated up front by most engines, and on small-memory Macs they compete with weights. Re-run the needle gate at the new context.
+
+### Partial offload (llama.cpp `-ngl`)
+
+When `-ngl all` gives a Metal OOM, keep some layers on the CPU. On the M4 Air 16 GB this made a 13.6 GB file run that would not load with `-ngl all` `[prior, n=3]`: two different ~13.6 GB 35B-A3B files at `-ngl 34` (of 40) both decoded at about 18.4 tok/s. On one of them (Clover AD-IQ3_XXS-IQ2_S), `-ngl 36` gave 18.38 → 21.48 tok/s (+17%) `[single A/B, n=1]`. Sweep `-ngl` upward until it OOMs, measure each step with controls, and keep the best stable value. `--cpu-moe` / `--n-cpu-moe N` keeps expert weights out of Metal buffers: on unified memory it is a way past the Metal OOM for files much larger than the budget, not a speed lever `[expected, not measured]`. **Add `--no-repack` when the CPU-side experts must stream from the SSD.** By default llama.cpp repacks CPU weights into an ARM-friendly layout, which copies them into anonymous memory. A 22.7 GB Q4_K_M 35B-A3B with `--cpu-moe` on the M4 Air 16 GB went to a 12.7 GiB footprint and +6.3 GB swap during load and was stopped (2026-11-21). The load log warns: "tensor overrides to CPU are used with mmap enabled". Without repacking, the experts stay as file-backed pages the kernel can drop and re-read.
+
+### Load mode (llama.cpp `--load-mode dio` vs `mmap`)
+
+A per-model trade-off. On an over-memory 35B-A3B (13.67 GB) on the M4 Air 16 GB, `dio` cut TTFT 13.0 → 6.0 s and raised decode 18.38 → 21.54 tok/s (+17%, still at `-ngl 34`), but raised swap by 2.3 GB `[single A/B, n=1]`. Combining `dio` with a higher `-ngl` was never tested. Test both, and watch swap growth, not only speed.
+
+### Prefill chunk (`-ub/-b`, engine chunk flags)
+
+- On an over-memory 35B (llama.cpp), `-ub 512` cut swap from 3.0 to 0.77 GB at −2% decode `[prior, n=3]`.
+- On streaming engines, a bigger chunk means fewer SSD re-reads, but no more speed once compute-bound (`ceilings.md`).
+- Bigger is not always faster: PolyStrata `prompt_batch 2048` was slower at 8K (107 vs 160 tok/s) `[prior, n=3]`.
+
+### Host memory reserve (streaming engines)
+
+Leave the engine's host reserve alone unless you measure. PolyStrata, streamed 35B: default 4 GiB reserve 8.39 tok/s, a patched 1 GiB reserve 6.96, no expert RAM cap 5.30 `[prior, n=3]`. Squeezing macOS makes everything slower.
+
+## When it fits with headroom
+
+These matter most on Pro, Max and Ultra machines, and on any Mac running a model well inside its budget.
+
+### Speculative decoding (MTP, draft models, DFlash-style drafts)
+
+- **Only when the target and the draft both fit.** On llama.cpp over memory at the default wired limit, MTP failed 3 of 3 times with a Metal "Compute error" at warm-up on the M4 Air 16 GB `[prior, n=3]`.
+- **Sweep the draft count per chip.** Bandwidth-poor chips pay a high cost per extra draft.
+  - Qwen3.5-9B in memory, llama.cpp MTP n=2: 16.80 → 18.63 tok/s (+11%) at 128-token answers, acceptance 0.676 `[prior, n=3]`. For 1024-token answers the gain was about +30%, against the better of two nights' no-MTP baselines (15.58 → 20.58) `[prior, n=3]`. The gain grows with answer length, so measure at the length your workload uses.
+  - Qwen3.6-27B dense over memory, MTP n=2: 5.40 → 7.51 tok/s, acceptance 0.64; n=3 added only about 3% more (7.72) `[prior, n=3]`.
+  - PolyStrata draft-ahead on a streamed 35B: 8.39 → 13.29 tok/s, acceptance 0.83 `[prior, n=3]`.
+  - Upstream data point on an Apple M4: 6.35 → 3.25 tok/s with 3 MTP drafts (from the upstream skill; machine details not recorded).
+  - dflash-mlx on an M5 Max: 2.95–4.37× `[vendor claim]`.
+  - Inkling 2 Mini IQ3_S, llama.cpp DSpark (0.4 GB draft, n_max 3) on the M4 Air 16 GB: 7.3–8.2 → 11.7 tok/s on code (acceptance ~60%) and 9.6 on prose, only after raising the wired limit to 14 GB; at 12 GB it was a Metal OOM `[smoke, n=1]`. g13's DSpark MTP on the same machine was slower than no draft (16–17 vs 22–23 tok/s) `[smoke, n=1]`.
+- **Expected to pay more with more bandwidth** (Max/Ultra), where drafts are cheap relative to the verify step `[expected, not measured]`.
+- Hardware-neutral rules still apply (see `methodology.md`): judge per-step time, not acceptance; acceptance depends on content and temperature; prune the draft LM head's vocabulary where the engine allows it; some MTP heads are weak beyond depth 1.
+
+### Concurrency and KV pool sizing
+
+Large-memory Macs do serve several users and long contexts.
+
+- Size the KV pool to N × context deliberately, and prove it with a concurrent full-length soak: N simultaneous requests at full context, each with needles. `bench.py` has no soak phase yet (its cN test uses short prompts), so run this as a separate step.
+- For hybrid SSM/GDN models, state slots, not KV tokens, often cap concurrency.
+- Slots trade against per-request context: Kapitsa's automatic 3 slots left room for only 1,653 tokens per request on the M4 Air 16 GB `[prior, n=3]`. Check the effective context with a long needle after changing slots.
+- Report `c<N>_aggregate` and `c<N>_per_stream`. Expected to become a top lever on Max/Ultra machines `[expected, not measured]`.
+
+### KV cache type
+
+- llama.cpp `-ctk q8_0 -ctv q8_0` is a sensible default on small-memory Macs. MLX engines use one bit width for K and V; Mference is FP16 only.
+- q8 K with q4 V (`-ctk q8_0 -ctv q4_0`) is the long-context memory lever on llama.cpp `[expected, not measured]`. Don't quantize K below 8 bit.
+- Quantized KV can be slower on models with few KV layers (upstream: 45.4 → 27.0 tok/s on llama.cpp for a model with KV in 16 of 64 layers). Measure decode at depth, not only memory.
+
+### Larger context
+
+Once it fits, more context is a feature, not a speed lever. Prove it: needle at ~50% and ~100%, decode at depth, and a full-context soak if N users are advertised. Decode falls with depth on a Mac: PolyStrata went 8.39 → 4.77 → 3.35 tok/s at short / 32K / 64K `[prior, n=3]`.
+
+### Thinking budget
+
+At 8–16 tok/s, a 2,048-token thinking budget costs minutes per answer. Report "time to final answer" (`final_answer_s`) for thinking runs. Qwen3.6-35B, thinking on, budget 2048, M4 Air 16 GB: median 14.7 s on Mference vs 39 s on PolyStrata `[prior, n=3]`.
+
+## Last
+
+### Engine request path (found by a dry run, mlx-lm 0.32.2)
+
+On OLMoE-1B-7B 4-bit, M4 Air 16 GB on battery (indicative only, `[single A/B, n=1]`): an env-gated patch that sends every request through mlx-lm's single-stream path instead of its batch generator gave c1 decode +0.8% (inside noise) and warm 4K TTFT 0.18 → 0.13 s, with 100% identical outputs (tier 1). It silently disabled the `--prompt-cache-bytes` cap, which is enforced only on the batch path: re-check every gate after a patch, not only the target metric.
+
+### Threads
+
+Use the performance cores only (`-t` = P-core count from `macprobe.py inventory`) when the CPU does real work: CPU-offloaded layers or experts. `-t 4` on the M4 (4P+6E), over-memory run: +2% decode, −4% TTFT `[single A/B, inside noise]`. Expect nothing when everything runs on the GPU.
+
+### MLX / Metal kernel work
+
+When the profile says the time is inside kernels rather than in bytes read, and settings have stopped
+helping. This is tier-1 work (`discovery.md`, section 5): same output, proven with a unit test and
+`quality.py compare --tier 1`. Hardware-neutral discipline from the upstream skill still holds:
+
+- Write a bit-exact or tight-tolerance test against the old kernel at every row count you serve. A "faster" kernel that is wrong is common.
+- Profile by stage before picking a kernel. If the dominant kernel is already near the bandwidth ceiling, stop.
+- Fusing small kernels rarely helps when the time is inside the big ones.
+- **Negative result, M4 8-core GPU:** porting g13's fused Q4-g64 MoE decode kernel (which beats MLX's `affine_gather_qmv` fallback when K % 512 != 0) to 3-bit g64 experts gave the same output (cosine 0.99999) but was 7–19% *slower* per MoE block than MLX's stock 3-bit gather kernel (450–497 vs 418 µs), which was already ~67% of bandwidth. 3-bit unpacking is ALU-bound in a naive kernel; measure the stock kernel's bandwidth share before porting.
+- Kernel parameters tuned for one GPU size are often wrong for another; Apple GPUs range from 7 to 80 cores.
+
+## How the ranking should shift across chip classes
+
+Only the base column is backed by measurements (M4 Air 16 GB, `[prior, n=3]`). The rest is `[expected, not measured]`. Contribute a ledger to change that.
+
+| Lever | Base chip, small RAM | Pro | Max / Ultra, large RAM |
+|---|---|---|---|
+| Engine choice | first | first | first |
+| Prefix cache (agents) | first | first | first |
+| Quant / fit levers (wired limit, cache-ram, offload) | critical | often | rarely, unless the model is huge |
+| SSD streaming | common for MoE | sometimes | rare |
+| Speculative decoding | small gains, low draft count | moderate | larger gains, higher draft counts |
+| Concurrency / KV pool | rarely relevant | sometimes | central |
+| Cooldown between runs | long (fanless) | shorter | short (fans), still checked |
+| Threads | only with CPU offload | same | same |
+
+## Removed from the upstream skill
+
+CUDA/XPU graphs, FP8/INT8 tensor-core GEMMs, XPU kernel thread/tile tuning, compile caches for those stacks, container launches and `gpu_memory_utilization` do not exist on Metal and are not listed here.

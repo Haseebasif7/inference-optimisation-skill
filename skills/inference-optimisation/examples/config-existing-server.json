@@ -1,8 +1,15 @@
 {
-  "name": "llamacpp-baseline",
-  "base_url": "http://127.0.0.1:8080",
-  "model": "default",
-  "concurrency": 2,
-  "prefill_lengths": [4096, 16384],
-  "temperature": 0.6
+  "_comment": "Benchmark a server that is already running (no `launch`): bench.py finds its PID with lsof on the port for the footprint and SSD-read numbers, and does not stop it. Set `context` to the server's real context so oversized prompts are caught as CTX_OVERFLOW instead of HTTP 400s.",
+  "_sizing": "Memory and cooldown thresholds default from `macprobe.py inventory` (see the bench.py docstring). Set model_file so ssd_read_x_file and the fit guess work.",
+  "name": "existing-baseline",
+  "base_url": "http://127.0.0.1:PORT",
+  "model": "SERVED_MODEL_NAME",
+  "context": 32768,
+  "concurrency": 1,
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "thinking": false,
+  "require_ac": true,
+  "allow_low_power": false,
+  "model_file": "/path/to/model"
 }

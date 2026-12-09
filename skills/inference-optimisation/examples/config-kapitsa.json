@@ -1,0 +1,21 @@
+{
+  "_comment": "Kapitsa (Qwen-family Metal engine). Flags checked against `kapitsa serve --help` of 0.2.35 (2026-11). --private is required: by default it listens on 0.0.0.0 and advertises itself on the network with no password. --local keeps requests on this Mac instead of forwarding them to another Mac running the model. --model must be a LOCAL folder or .gguf: a catalog name (35b, 9b, ...) downloads gigabytes on first use. --slots 1 is required for single-user benchmarks: auto slots silently shrink the per-conversation context (a 1,653-token context was seen with 3 slots). --idle-unload 0 stops it unloading the model between phases. Only Qwen-family architectures are supported.",
+  "_sizing": "From `macprobe.py inventory`: --mem-budget defaults to what macOS recommends for the GPU; set it explicitly to gpu_budget_mb / 1024 minus about 0.5 GB, or leave it out. --context must match `context` here. --disk-cache sizes the SSD prefix cache: keep free disk above bench.py's floor (max(5, RAM) GiB). --prefill-chunk defaults to 2048 (1024 when memory is short).",
+  "name": "kapitsa-ctl-a",
+  "base_url": "http://127.0.0.1:8093",
+  "model": "local",
+  "launch": ["kapitsa", "serve", "--model", "/path/to/model-folder-or-file.gguf",
+             "--private", "--local", "--port", "8093", "--model-id", "local",
+             "--context", "32768", "--slots", "1", "--disk-cache", "16G", "--idle-unload", "0"],
+  "health_timeout_s": 1200,
+  "context": 32768,
+  "concurrency": 1,
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+  "thinking": false,
+  "require_ac": true,
+  "allow_low_power": false,
+  "model_file": "/path/to/model-folder-or-file.gguf",
+  "engine_build": ["kapitsa", "--version"]
+}

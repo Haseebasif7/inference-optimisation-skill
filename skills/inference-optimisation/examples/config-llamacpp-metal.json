@@ -1,0 +1,22 @@
+{
+  "_comment": "llama.cpp llama-server on Metal. Flags checked against `llama-server --help` of Homebrew build 12359 (2026-11): -lm/--load-mode replaced --mmap/--no-mmap, default port is 9931, so --port is explicit. Re-check --help on your build first. The server runs in the foreground; bench.py starts it in its own process group, logs to runs-NAME.server.log and stops it at the end.",
+  "_sizing": "From `macprobe.py inventory`: keep weights (file size) + KV(context) + about 1 GB under gpu_budget_mb, or ceiling.py's fit line says what to change. --cache-ram is the host prompt cache in MiB (default 8192): on machines where model + cache approach RAM, keep it small (512 or 0); on large-RAM machines it can grow. --ctx-checkpoints 4 instead of 32 on hybrid/SWA models saves memory. Add -ngl N (partial offload) only if -ngl all gives a Metal OOM. wired_limit_mb: only when ceiling.py says 'fits with a higher wired limit'; a starting point is RAM_MB minus max(3072, 20% of RAM_MB). memory/cooldown limits default from the profile (see bench.py docstring); override only with a reason.",
+  "name": "llamacpp-ctl-a",
+  "base_url": "http://127.0.0.1:8090",
+  "model": "local",
+  "launch": ["llama-server", "-m", "/path/to/model.gguf", "-c", "32768",
+             "-ngl", "all", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-np", "1",
+             "--cache-ram", "512", "--ctx-checkpoints", "4", "--load-mode", "mmap",
+             "--jinja", "--metrics", "-a", "local", "--host", "127.0.0.1", "--port", "8090"],
+  "health_timeout_s": 900,
+  "context": 32768,
+  "concurrency": 1,
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+  "thinking": false,
+  "require_ac": true,
+  "allow_low_power": false,
+  "model_file": "/path/to/model.gguf",
+  "engine_build": ["llama-server", "--version"]
+}

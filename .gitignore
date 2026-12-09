@@ -2,3 +2,8 @@ __pycache__/
 *.pyc
 ledger.jsonl
 runs-*.log
+runs-*.server.log
+MAC_SKILL_HANDOFF.md
+*.lock.d/
+.idle_temp.json
+.DS_Store

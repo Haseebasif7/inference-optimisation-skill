@@ -1,0 +1,41 @@
+{
+  "_comment": "Checked against mlx-lm 0.32.2 `--help` (Dec 2026); check yours. Install in a venv (python3 -m venv ~/venvs/mlx && ~/venvs/mlx/bin/pip install mlx-lm). `model` must be the exact id from /v1/models (a different name makes mlx-lm try to load it and answer 404). Set --prompt-cache-bytes: in 0.32.2 the prompt cache is otherwise unbounded on the single-request path and ends in a Metal OOM (prove it with cache_soak). No ignore_eos and no server-side context limit: set `context` to what you intend to test, at most the model's max_position_embeddings. After a Metal OOM the server answers 404, which bench.py records as METAL_OOM.",
+  "_sizing": "From `macprobe.py inventory`: the MLX weights folder plus KV(context) must fit gpu_budget_mb (ceiling.py's fit line). If it only fits with a higher wired limit, set wired_limit_mb (RAM_MB minus max(3072, 20% of RAM_MB) as a starting point) and keep the sudoers rule for /usr/sbin/sysctl iogpu.wired_limit_mb=*.",
+  "name": "mlxlm-ctl-a",
+  "base_url": "http://127.0.0.1:8092",
+  "model": "/path/to/mlx-model",
+  "launch": [
+    "/path/to/venv/bin/python",
+    "-m",
+    "mlx_lm",
+    "server",
+    "--model",
+    "/path/to/mlx-model",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8092",
+    "--prompt-cache-bytes",
+    "2147483648"
+  ],
+  "health_timeout_s": 900,
+  "context": 16384,
+  "concurrency": 1,
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "extra_body": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "thinking": false,
+  "require_ac": true,
+  "allow_low_power": false,
+  "model_file": "/path/to/mlx-model",
+  "engine_build": [
+    "/path/to/venv/bin/python",
+    "-c",
+    "import mlx_lm, mlx.core as mx; print('mlx_lm', mlx_lm.__version__, 'mlx', mx.__version__)"
+  ],
+  "cache_soak": 6
+}
