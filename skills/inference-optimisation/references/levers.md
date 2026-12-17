@@ -132,17 +132,59 @@ On OLMoE-1B-7B 4-bit, M4 Air 16 GB on battery (indicative only, `[single A/B, n=
 
 Use the performance cores only (`-t` = P-core count from `macprobe.py inventory`) when the CPU does real work: CPU-offloaded layers or experts. `-t 4` on the M4 (4P+6E), over-memory run: +2% decode, −4% TTFT `[single A/B, inside noise]`. Expect nothing when everything runs on the GPU.
 
-### MLX / Metal kernel work
+### Engine code and GPU kernels (any engine)
 
-When the profile says the time is inside kernels rather than in bytes read, and settings have stopped
-helping. This is tier-1 work (`discovery.md`, section 5): same output, proven with a unit test and
-`quality.py compare --tier 1`. Hardware-neutral discipline from the upstream skill still holds:
+Flags only choose between paths the engine already has. When the time split says the remaining cost sits
+on a path that should not be there, or inside a kernel that is slower than its bytes justify, the lever is
+the engine's code. This applies to every engine that runs on Apple Silicon: MLX-based servers (custom
+Metal kernels, custom primitives), llama.cpp and its forks (ggml backend ops), Swift/Metal engines (their own
+shaders), or anything else. How a kernel is registered, dispatched and tested differs per engine; read its
+source and its own tests to learn that, rather than assuming another engine's layout.
+
+**Silent fallbacks come first.** They are usually larger and cheaper to fix than any kernel tuning.
+Common shapes, all seen on Macs:
+
+- An op the model needs has no GPU implementation on Metal (it exists for CUDA or CPU), so the engine
+  splits the graph, runs that op on the CPU and copies data back and forth every token, or swaps in a
+  slower generic path.
+- A feature is compiled only for another platform or backend: a preprocessor guard, a build flag, or a
+  CUDA-only op that the Mac path replaces with a host round trip.
+- A newer, better path exists but is turned off for this model, quant, head size or batch shape.
+
+The signs are in logs, not in flags: graph-split or "unsupported op" lines, CPU busy while the GPU should do
+the work, GPU active ratio well below 100% at decode, or a stage that is much slower than its bytes and
+FLOPs predict. Before porting, measure what the engine *actually* runs today: the realistic baseline is
+its own fallback, not the worst path you can force.
+
+**Before writing anything, check upstream.** Search the engine's open and recently merged PRs and issues
+for the op or feature. Someone may already be porting it, and a newer build may already have it. Read
+the project's contribution rules too: some ask AI agents not to post duplicate PRs or unsolicited test
+reports.
+
+**Proving a kernel change** (tier 1, `discovery.md` section 5: same output):
+
+- Compare against the reference implementation (CPU or the old kernel) at every shape you serve: decode
+  rows, prefill batch sizes, head sizes, KV types. Use the engine's own op tests if it has them, plus an
+  end-to-end greedy output check and `quality.py compare --tier 1`. A "faster" kernel that is wrong is common.
+- Check memory as well as speed. A kernel that gathers or materialises data can need large scratch buffers,
+  which may fit at decode (one row) and blow up at prefill (hundreds of rows).
+- Keep every change as a diff, gated by an environment variable or flag where possible, so the stock path
+  stays one switch away.
+
+Kernel tuning discipline:
 
 - Write a bit-exact or tight-tolerance test against the old kernel at every row count you serve. A "faster" kernel that is wrong is common.
 - Profile by stage before picking a kernel. If the dominant kernel is already near the bandwidth ceiling, stop.
 - Fusing small kernels rarely helps when the time is inside the big ones.
 - **Negative result, M4 8-core GPU:** porting g13's fused Q4-g64 MoE decode kernel (which beats MLX's `affine_gather_qmv` fallback when K % 512 != 0) to 3-bit g64 experts gave the same output (cosine 0.99999) but was 7–19% *slower* per MoE block than MLX's stock 3-bit gather kernel (450–497 vs 418 µs), which was already ~67% of bandwidth. 3-bit unpacking is ALU-bound in a naive kernel; measure the stock kernel's bandwidth share before porting.
 - Kernel parameters tuned for one GPU size are often wrong for another; Apple GPUs range from 7 to 80 cores.
+
+Evidence from engine-code work (Qwen4-35B-A3B, IQ2_S / IQ3_XXS GGUF, llama.cpp Metal, M4 Air 16 GB, Dec 2026):
+
+- **Platform guard:** the engine's MoE expert cache read misses with direct I/O only on iOS; macOS fell back to mmap page faults. Widening the guard to all Apple platforms, same output: 7.2 -> 14.9-15.9 tok/s for IQ3_XXS with experts streamed `[single A/B, n=1]`.
+- **Backend-only op:** in-graph expert-cache ops existed for CUDA only, so on Metal each MoE layer made a host round trip, about 23 ms per token. IQ2_S with the cache at 16.7 tok/s vs 27 with every expert on the GPU `[single A/B, n=1]`. If a feature leans on a backend-only op, its Mac cost includes the round trips.
+- **Missing op, no end-to-end gain:** a sparse-attention selection op had no Metal kernel. A port was exact (op tests plus an identical 200-token greedy hash) and 26.3 vs 14.7 tok/s against a CPU-computed path. But the engine's own fallback (a dense mask that the attention kernel already handled sparsely) ran at the same speed, so the port gave nothing in practice. The gather version also needed ~1.2 GB scratch per prefill batch and hit a Metal OOM `[single A/B, n=1]`.
+- **Upstream got there first:** an upstream PR then ported the same op and read the selected rows inside the attention kernel instead of gathering them. On the same Mac: decode unchanged, prefill +13% at 11.7K tokens and +6% at 25.7K, needle 3/3 `[single A/B, n=1]`.
 
 ## How the ranking should shift across chip classes
 

@@ -168,6 +168,8 @@ Read `references/discovery.md` once per task. Then, for the current best config:
 
 1. **Split the time.** Run `decode_profile.py` (and the prefill and depth phases of `bench.py`). For a MoE
    model, capture a routing trace on prompts from the real workload. Name the dominant term with numbers.
+   Check whether any of the time sits on a path that shouldn't exist (an op on the CPU, a feature compiled
+   out for macOS): engine code and kernels are levers too, in any engine (`levers.md`).
 2. **Brainstorm before reading the lever list.** For the dominant term, go through every direction in the
    map (compute less, move less, move earlier, overlap, reuse, guess and verify, change the workload,
    change the system) and write down what each would mean here. Settings, engine patches and new

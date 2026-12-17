@@ -51,6 +51,11 @@ macOS tools that need no extra install:
 - MLX: `mx.metal.start_capture(path)` for a Metal capture of one step. llama.cpp: the `timings` block in each
   response, `--verbose`, and `GGML_METAL_*` debug environment variables (check the source of your build).
 
+Look for silent fallbacks while you observe: graph splits or "unsupported op" lines in the engine log, a
+busy server CPU during decode, a GPU that idles between kernels, or a feature compiled out for this
+platform. An op running on the wrong device usually costs more than any kernel is worth tuning
+(`levers.md`, "Engine code and GPU kernels").
+
 If no tool shows what you need (per-layer time, expert-cache hit rate inside the engine, I/O queue depth),
 building one is legitimate work. Keep it in the working directory and say what it measures.
 
@@ -125,6 +130,9 @@ not by default:
   offloading prefetch", "speculative decoding Apple Silicon", "KV cache quantization quality"). Searching
   before diagnosis finds what is popular, not what applies.
 - **When stuck:** after two or three of your own cards fail on the same term, look for who has solved it.
+- **Before patching an engine:** search its open and merged PRs and issues for the same op or feature. A
+  newer build or an open PR may already do it, often more thoroughly. Respect the project's contribution
+  rules (some forbid duplicate PRs or unsolicited reports from agents).
 
 Weigh what you find:
 

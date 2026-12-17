@@ -52,6 +52,8 @@ Each item says where it applies: **all Macs**, **small memory** (the model is ne
 - **Chat templates change prompt token counts.** A model with a custom template counted 1,179 tokens for a 1,004-token target. Always report the server's `prompt_tokens`.
 - **Homebrew llama.cpp lags releases by 100+ builds.** Build from source when a new architecture needs it, and record the build number in `engine_build`.
 - **Fork builds may not compile with the newest macOS/Xcode Metal compiler.** PolyStrata needed a one-line MSL cast fix on macOS 26.3.1. Keep the patch as a diff file and call the result a "patched engine".
+- **Features compiled for another platform.** Engines that also target iOS or CUDA can guard a fast path (direct I/O, a fused op) to that platform only; the Mac quietly gets the slow path. Grep the source for platform guards around anything that looks missing.
+- **Gather-style kernels are fine at decode and blow up at prefill.** Scratch scales with the batch: one row at decode, hundreds at prefill. Test memory at the largest prefill batch you serve, not only at decode.
 - **Speculative decoding needs memory for the draft too** (small memory). On llama.cpp over memory, MTP failed with "Compute error" at warm-up 3 of 3 times.
 
 ## The machine
